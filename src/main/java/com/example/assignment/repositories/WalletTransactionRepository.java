@@ -8,6 +8,8 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -26,4 +28,18 @@ public interface WalletTransactionRepository extends JpaRepository<WalletTransac
     );
 
     Optional<WalletTransaction> findByIdempotencyKey(String idempotencyKey);
+
+
+
+        @Query("""
+            select coalesce(sum(t.amount), 0)
+            from WalletTransaction t
+            where t.sourceWallet.id = :walletId
+              and t.createdAt >= :start
+              and t.createdAt < :end
+            """)
+        BigDecimal sumAmountBySourceWalletBetween(@Param("walletId") UUID walletId,
+                                                  @Param("start") Instant start,
+                                                  @Param("end") Instant end);
+
 }

@@ -1,89 +1,49 @@
 package com.example.assignment.common.exceptions;
 
+import com.example.assignment.dtos.ApiError;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.http.converter.HttpMessageNotReadableException;
-import org.springframework.validation.FieldError;
-import org.springframework.web.ErrorResponse;
-import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
-import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
-import java.time.Instant;
-import java.util.LinkedHashMap;
-import java.util.Map;
 
-@Slf4j
 @RestControllerAdvice
+@Slf4j
 public class GlobalExceptionHandler {
 
+    // 400
+    @ExceptionHandler({IllegalArgumentException.class, InvalidTransferException.class})
+    public ResponseEntity<ApiError> handleBadRequest(RuntimeException ex, HttpServletRequest req) {
+        return build(HttpStatus.BAD_REQUEST, ex.getMessage(), req);
+    }
+
+    // 404
     @ExceptionHandler(ResourceNotFoundException.class)
-    public ResponseEntity<ApiError> handleNotFound(ResourceNotFoundException ex) {
-        return build(HttpStatus.NOT_FOUND, ex.getMessage(), null);
+    public ResponseEntity<ApiError> handleNotFound(ResourceNotFoundException ex, HttpServletRequest req) {
+        return build(HttpStatus.NOT_FOUND, ex.getMessage(), req);
     }
 
-    @ExceptionHandler(InsufficientBalanceException.class)
-    public ResponseEntity<ApiError> handleInsufficientBalance(InsufficientBalanceException ex) {
-        return build(HttpStatus.UNPROCESSABLE_ENTITY, ex.getMessage(), null);
+    // 409
+    @ExceptionHandler({InsufficientBalanceException.class, IdempotencyConflictException.class})
+    public ResponseEntity<ApiError> handleConflict(RuntimeException ex, HttpServletRequest req) {
+        return build(HttpStatus.CONFLICT, ex.getMessage(), req);
     }
 
-    @ExceptionHandler({InvalidTransferException.class, IllegalArgumentException.class})
-    public ResponseEntity<ApiError> handleBadRequest(RuntimeException ex) {
-        return build(HttpStatus.BAD_REQUEST, ex.getMessage(), null);
-    }
-
-    @ExceptionHandler(IdempotencyConflictException.class)
-    public ResponseEntity<ApiError> handleIdempotencyConflict(IdempotencyConflictException ex) {
-        return build(HttpStatus.CONFLICT, ex.getMessage(), null);
-    }
-
-    // Safety net for the unique idempotency_key constraint (e.g. two concurrent
-    // requests with the same key that touch different wallets).
-    @ExceptionHandler(DataIntegrityViolationException.class)
-    public ResponseEntity<ApiError> handleDataIntegrity(DataIntegrityViolationException ex) {
-        log.warn("Data integrity violation", ex);
-        return build(HttpStatus.CONFLICT,
-                "Request conflicts with existing data. If you retried with an Idempotency-Key, retry again.", null);
-    }
-
-    @ExceptionHandler(MethodArgumentNotValidException.class)
-    public ResponseEntity<ApiError> handleValidation(MethodArgumentNotValidException ex) {
-        Map<String, String> fieldErrors = new LinkedHashMap<>();
-        for (FieldError error : ex.getBindingResult().getFieldErrors()) {
-            fieldErrors.putIfAbsent(error.getField(),
-                    error.getDefaultMessage() == null ? "invalid value" : error.getDefaultMessage());
-        }
-        return build(HttpStatus.BAD_REQUEST, "Validation failed", fieldErrors);
-    }
-
-    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
-    public ResponseEntity<ApiError> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
-        return build(HttpStatus.BAD_REQUEST, "Invalid value for parameter '" + ex.getName() + "'", null);
-    }
-
-    @ExceptionHandler(HttpMessageNotReadableException.class)
-    public ResponseEntity<ApiError> handleUnreadable(HttpMessageNotReadableException ex) {
-        return build(HttpStatus.BAD_REQUEST, "Malformed or unreadable request body", null);
+    // 422
+    @ExceptionHandler({DailyLimitExceedException.class})
+    public ResponseEntity<ApiError> handleLimits(RuntimeException ex, HttpServletRequest req) {
+        return build(HttpStatus.UNPROCESSABLE_ENTITY, ex.getMessage(), req);
     }
 
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<ApiError> handleUnexpected(Exception ex) {
-        // Framework exceptions (405, 415, ...) already carry the right status.
-        if (ex instanceof ErrorResponse errorResponse) {
-            HttpStatus status = HttpStatus.resolve(errorResponse.getStatusCode().value());
-            if (status != null) {
-                return build(status, status.getReasonPhrase(), null);
-            }
-        }
-        log.error("Unhandled exception", ex);
-        return build(HttpStatus.INTERNAL_SERVER_ERROR, "Unexpected server error", null);
+    public ResponseEntity<ApiError> handleUnexpected(Exception ex, HttpServletRequest req) {
+        log.error("Unexpected error on {}", req.getRequestURI(), ex);
+        return build(HttpStatus.INTERNAL_SERVER_ERROR, "Something went wrong", req);
     }
 
-    private ResponseEntity<ApiError> build(HttpStatus status, String message, Map<String, String> fieldErrors) {
-        ApiError body = new ApiError(Instant.now(), status.value(), status.getReasonPhrase(), message, fieldErrors);
-        return ResponseEntity.status(status).body(body);
+    private ResponseEntity<ApiError> build(HttpStatus status, String message, HttpServletRequest req) {
+        return ResponseEntity.status(status).body(ApiError.of(status, message, req));
     }
 }

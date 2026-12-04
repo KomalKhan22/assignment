@@ -1,10 +1,7 @@
 package com.example.assignment.services;
 
 import com.example.assignment.common.enums.TransactionType;
-import com.example.assignment.common.exceptions.IdempotencyConflictException;
-import com.example.assignment.common.exceptions.InsufficientBalanceException;
-import com.example.assignment.common.exceptions.InvalidTransferException;
-import com.example.assignment.common.exceptions.ResourceNotFoundException;
+import com.example.assignment.common.exceptions.*;
 import com.example.assignment.dtos.DepositRequest;
 import com.example.assignment.dtos.DepositResponse;
 import com.example.assignment.dtos.TransactionHistoryResponse;
@@ -22,6 +19,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -33,6 +32,10 @@ public class WalletTransactionService {
 
     private final WalletTransactionRepository transactionRepository;
 
+    private static final BigDecimal DAILY_LIMIT = new BigDecimal("500000");      // 5 lakh (already added)
+    private static final BigDecimal PER_TRANSACTION_LIMIT = new BigDecimal("100000"); // 1 lakh
+    private static final ZoneId LIMIT_ZONE = ZoneId.of("Asia/Karachi");
+
     @Transactional
     public DepositResponse deposit(UUID walletId, DepositRequest request) {
 
@@ -41,6 +44,8 @@ public class WalletTransactionService {
             throw new IllegalArgumentException("Deposit amount must be positive");
         }
 
+        enforcePerTransactionLimit(request.amount());
+
         // Row lock: without it two concurrent deposits can overwrite each other (lost update).
         Wallet wallet = lockWallet(walletId);
 
@@ -48,7 +53,7 @@ public class WalletTransactionService {
                 && !wallet.getCurrency().equalsIgnoreCase(request.currency())) {
             throw new IllegalArgumentException("Deposit currency does not match wallet currency");
         }
-
+        enforceDailyLimit(wallet, request.amount());
         wallet.setBalance(wallet.getBalance().add(request.amount()));
 
         WalletTransaction transaction = new WalletTransaction();
@@ -86,6 +91,8 @@ public class WalletTransactionService {
             throw new InvalidTransferException("Transfer amount must be greater than zero");
         }
 
+        enforcePerTransactionLimit(amount);
+
         String key = (idempotencyKey == null || idempotencyKey.isBlank()) ? null : idempotencyKey.trim();
 
         // 2. Lock both wallets in a consistent (ascending id) order to avoid deadlocks.
@@ -116,6 +123,7 @@ public class WalletTransactionService {
         if (!source.getCurrency().equals(destination.getCurrency())) {
             throw new InvalidTransferException("Both wallets must have the same currency");
         }
+        enforceDailyLimit(source, request.amount());
 
         if (source.getBalance().compareTo(amount) < 0) {
             throw new InsufficientBalanceException("Insufficient wallet balance");
@@ -158,6 +166,7 @@ public class WalletTransactionService {
                 ));
     }
 
+
     private Wallet lockWallet(UUID walletId) {
         return walletRepository.findByIdForUpdate(walletId)
                 .orElseThrow(() -> new ResourceNotFoundException("Wallet not found: " + walletId));
@@ -187,5 +196,27 @@ public class WalletTransactionService {
                 transaction.getTransactionType().name(),
                 transaction.getCreatedAt()
         );
+    }
+
+    private void enforceDailyLimit(Wallet wallet, BigDecimal amount) {
+        ZonedDateTime now = ZonedDateTime.now(LIMIT_ZONE);
+        Instant startOfDay = now.toLocalDate().atStartOfDay(LIMIT_ZONE).toInstant();
+        Instant startOfNextDay = now.toLocalDate().plusDays(1).atStartOfDay(LIMIT_ZONE).toInstant();
+
+        BigDecimal usedToday = transactionRepository
+                .sumAmountBySourceWalletBetween(wallet.getId(), startOfDay, startOfNextDay);
+
+        if (usedToday.add(amount).compareTo(DAILY_LIMIT) > 0) {
+            BigDecimal remaining = DAILY_LIMIT.subtract(usedToday).max(BigDecimal.ZERO);
+            throw new DailyLimitExceedException(
+                    "Daily transaction limit of " + DAILY_LIMIT + " exceeded. Remaining today: " + remaining);
+        }
+    }
+
+    private void enforcePerTransactionLimit(BigDecimal amount) {
+        if (amount.compareTo(PER_TRANSACTION_LIMIT) > 0) {
+            throw new DailyLimitExceedException(
+                    "Amount exceeds the per-transaction limit of " + PER_TRANSACTION_LIMIT);
+        }
     }
 }
